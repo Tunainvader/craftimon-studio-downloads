@@ -8,7 +8,7 @@ Use it in the browser: https://craftimonstudio-beta.pages.dev
 
 ## Linux
 
-Get the files from [Releases](../../releases/latest).
+Get the files from [Releases](../../releases).
 
 | Package | Install |
 |---|---|
@@ -28,8 +28,9 @@ Each release has a `SHA256SUMS` file. In the download folder:
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-Every file should say `OK`. Releases are built by GitHub Actions from the
-private source repository; nothing is uploaded by hand.
+Every file should say `OK`. Every file is the output of a GitHub Actions build
+of the private source repository, unchanged; `SHA256SUMS` holds the checksums
+that build printed, and each release names its build run.
 
 ## Problems
 
