@@ -12,13 +12,18 @@ Get the files from [Releases](../../releases).
 
 | Package | Install |
 |---|---|
+| Snap Store (Ubuntu and most distributions) | `sudo snap install craftimon-studio` |
 | `.deb` (Ubuntu, Debian, Mint, Pop!_OS) | `sudo apt install ./craftimon-studio_*_amd64.deb` |
-| `.AppImage` (any distribution) | `chmod +x Craftimon*.AppImage` then run it |
-| Snap Store | `sudo snap install craftimon-studio` (when listed) |
+| `.rpm` (Fedora, RHEL, Rocky, Alma) | `sudo dnf install ./craftimon-studio-*.x86_64.rpm` |
+| `.AppImage` (any distribution, no install) | `chmod +x Craftimon-Studio-*.AppImage` then run it |
 
-The `.deb` registers `.craftimon`, `.craftimontheme` and `.craftimonmath`
+The AppImage needs FUSE 2. On Ubuntu 22.04 and newer, install it with
+`sudo apt install libfuse2t64` (22.04: `libfuse2`), or run the file with
+`--appimage-extract-and-run`.
+
+The `.deb` and `.rpm` register `.craftimon`, `.craftimontheme` and `.craftimonmath`
 files, so they open in the app on double-click. The app keeps itself up to
-date with the website; install a new `.deb` for desktop updates.
+date with the website; install a newer package for desktop updates (the snap updates itself).
 
 ## Check a download
 
