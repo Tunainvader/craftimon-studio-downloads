@@ -1,0 +1,104 @@
+# Moved here from the app's private repository (owner, 15 Dec 2026): this repository is public, so its
+# Actions minutes are free; the private one had used its month's. Only run by hand (workflow_dispatch), so no
+# pull request ever sees the deploy key.
+# Builds the Mac desktop app (desktop/): a .dmg for Apple silicon and one for Intel.
+# Run it from GitHub › Actions › "Mac desktop app".
+# The app is signed ad hoc, not by Apple (that needs the paid Apple Developer
+# Program), so macOS asks once before it first opens: System Settings › Privacy
+# & Security › Open Anyway. It can't replace itself either; it says when a newer
+# version is out (main.js macCheck).
+# The files go to a draft release in this repo (build-mac-<run id>), not an
+# Actions artifact (the free plan's artifact storage is small): fetch them with
+# gh release download, or let "Desktop release" (desktop-release.yml) take them.
+# The job also starts the Apple silicon app and checks it opened (its window on
+# the site's address, no main-process error); mac-run.png in the draft is a picture.
+# # Actions are pinned to commit SHAs.
+name: Mac desktop app
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source branch, tag or commit (Tunainvader/Craftimonstudio)
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      # The app's source, from its private repository, read with a read-only deploy key (SOURCE_DEPLOY_KEY).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Tunainvader/Craftimonstudio
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Source commit
+        working-directory: .
+        run: echo "SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV" && git log -1 --format='Building %h %s'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+        working-directory: .
+      - run: npm ci
+      - run: npm run build:web
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+      - run: npx electron-builder --mac dmg --arm64 --x64 --publish never
+      - name: Check the apps
+        run: |
+          set -e
+          for d in out/mac-arm64 out/mac; do
+            app="$d/Craftimon Studio.app"
+            codesign -dv "$app" 2>&1 | grep -E "^(Identifier|Format|Signature)"
+            codesign --verify --deep --strict "$app" && echo "$d: signature OK"
+            lipo -archs "$app/Contents/MacOS/Craftimon Studio"
+          done
+          plutil -p "out/mac-arm64/Craftimon Studio.app/Contents/Info.plist" | grep -E "CFBundleShortVersionString|LSMinimumSystemVersion|CFBundleTypeExtensions" -A2 | head -30
+          for f in out/*.dmg; do
+            hdiutil attach "$f" -nobrowse -readonly -mountpoint /tmp/dmg > /dev/null
+            ls /tmp/dmg
+            hdiutil detach /tmp/dmg > /dev/null
+          done
+      # Checked here, not by eye: it must still run after 60 s, have its window open on the site's
+      # address (its page, from the debugging port) and log no main-process error (an error box
+      # doesn't stop the app). The picture stays in the draft for a look.
+      - name: Start the app and check it opened
+        run: |
+          "out/mac-arm64/Craftimon Studio.app/Contents/MacOS/Craftimon Studio" --remote-debugging-port=9229 > out/mac-run.log 2>&1 &
+          pid=$!
+          sleep 60
+          screencapture -x out/mac-run.png || true
+          if ! kill -0 "$pid" 2> /dev/null; then echo "It quit:"; cat out/mac-run.log; exit 1; fi
+          pages=$(curl -s http://127.0.0.1:9229/json || true)
+          kill "$pid"
+          tail -n 20 out/mac-run.log || true
+          if grep -qE "A JavaScript error occurred in the main process|Uncaught Exception" out/mac-run.log; then echo "Main-process error"; exit 1; fi
+          echo "$pages" | grep -E '"(url|title)"'
+          echo "$pages" | grep -qE '"url": ?"https://craftimonstudio\.pages\.dev' || { echo "No window on the site's address"; exit 1; }
+          echo "Running after 60 s, its window open on the site"
+      - name: Checksums
+        working-directory: desktop/out
+        run: shasum -a 256 *.dmg > SHA256SUMS-mac && cat SHA256SUMS-mac
+      - name: Hand the files over as a draft release
+        working-directory: desktop/out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shots=""; [ -f mac-run.png ] && shots="mac-run.png"
+          gh release create "build-mac-${GITHUB_RUN_ID}" --draft \
+            --repo "$GITHUB_REPOSITORY" --title "Mac build ${GITHUB_RUN_ID}" --notes "Built from Tunainvader/Craftimonstudio@${SRC_SHA::7}." \
+            *.dmg SHA256SUMS-mac mac-run.log $shots
