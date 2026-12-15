@@ -1,0 +1,118 @@
+# Moved here from the app's private repository (owner, 15 Dec 2026): this repository is public, so its
+# Actions minutes are free; the private one had used its month's. Only run by hand (workflow_dispatch), so no
+# pull request ever sees the deploy key.
+# Builds the Linux desktop app (desktop/), with the web app built and packed
+# in: a snap (Snap Store / Ubuntu App Center), a .deb, an .rpm and an AppImage.
+# Run it from GitHub › Actions › "Linux desktop app". The files go to a draft
+# release build-<run id>; "Desktop release" (desktop-release.yml) publishes them
+# with the Mac and Windows ones and uploads the snap.
+# The fedora job installs the .rpm on Fedora and checks no library is missing.
+# Actions are pinned to commit SHAs.
+name: Linux desktop app
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source branch, tag or commit (Tunainvader/Craftimonstudio)
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      # Four ~300 MB packages plus the snap's build container don't fit in the
+      # runner's free space; drop preinstalled toolchains this build never uses.
+      - name: Free disk space
+        working-directory: /
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force > /dev/null || true
+          df -h / | tail -1
+      # The app's source, from its private repository, read with a read-only deploy key (SOURCE_DEPLOY_KEY).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Tunainvader/Craftimonstudio
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Source commit
+        working-directory: .
+        run: echo "SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV" && git log -1 --format='Building %h %s'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: sudo snap install snapcraft --classic
+      # rpmbuild, for the .rpm.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq rpm
+      # The snap (core24 + gnome extension) builds in an LXD container.
+      - name: LXD for the snap build
+        run: |
+          sudo snap install lxd || sudo snap refresh lxd
+          sudo lxd waitready
+          sudo lxd init --auto
+          sudo usermod -aG lxd "$USER"
+          # Docker on the runner drops forwarded traffic, which cuts LXD containers off the network.
+          sudo iptables -P FORWARD ACCEPT
+      # The web app, packed into the desktop app (desktop/build-web.mjs → desktop/app-dist).
+      - run: npm ci
+        working-directory: .
+      - run: npm ci
+      # The Vite build needs more than Node's default ~2 GB heap (the runner has 7 GB).
+      - run: npm run build:web
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+      - run: sg lxd -c 'npx electron-builder --linux snap AppImage deb rpm --publish never'
+      - name: Checksums
+        working-directory: desktop/out
+        run: sha256sum *.deb *.rpm *.AppImage *.snap > SHA256SUMS && cat SHA256SUMS
+      # Files go to a draft release in this repo (build-<run id>), not an Actions
+      # artifact: artifacts count toward the free plan's small storage quota,
+      # release files don't. Delete the draft once the files are fetched.
+      - name: Hand the files over as a draft release
+        working-directory: desktop/out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${GITHUB_RUN_ID}" --draft \
+            --repo "$GITHUB_REPOSITORY" --title "Linux build ${GITHUB_RUN_ID}" --notes "Built from Tunainvader/Craftimonstudio@${SRC_SHA::7}." \
+            *.snap *.deb *.rpm *.AppImage latest-linux.yml SHA256SUMS
+
+  fedora:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the .rpm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dnf install -y -q gh
+          gh release download "build-${GITHUB_RUN_ID}" --repo "$GITHUB_REPOSITORY" --pattern '*.rpm'
+      - name: Install the .rpm and check it
+        run: |
+          set -e
+          dnf install -y -q ./craftimon-studio-*.rpm
+          rpm -q craftimon-studio
+          bin="/opt/Craftimon Studio/craftimon-studio"
+          missing=$(ldd "$bin" | grep "not found" || true)
+          if [ -n "$missing" ]; then echo "Missing libraries:"; echo "$missing"; exit 1; fi
+          test -f /usr/share/mime/packages/craftimon-studio-types.xml
+          test -f /usr/share/icons/hicolor/256x256/mimetypes/application-vnd.craftimon.studio+zip.png
+          grep -q "MimeType=application/vnd.craftimon.studio+zip" /usr/share/applications/craftimon-studio.desktop
+          echo "rpm OK on $(. /etc/os-release; echo "$PRETTY_NAME")"
